@@ -56,6 +56,7 @@
 #include "qemu/error-report.h"
 #include "qemu/module.h"
 #include "hw/pci-host/gpex.h"
+#include "hw/pci/pci_bridge.h"
 #include "hw/virtio/virtio-pci.h"
 #include "hw/core/sysbus-fdt.h"
 #include "hw/platform-bus.h"
@@ -2022,6 +2023,30 @@ static void virt_cpu_post_init(VirtMachineState *vms, MemoryRegion *sysmem)
     }
 }
 
+static void virt_create_default_display(VirtMachineState *vms)
+{
+    PCIDevice *root_port;
+    PCIDevice *qxl;
+    PCIBus *display_bus;
+
+    root_port = pci_new(-1, "pcie-root-port");
+    qdev_set_id(DEVICE(root_port), g_strdup("disp_hotplug"), &error_fatal);
+    qdev_prop_set_uint8(DEVICE(root_port), "chassis", 11);
+    qdev_prop_set_uint16(DEVICE(root_port), "slot", 11);
+    qdev_prop_set_bit(DEVICE(root_port), "hotplug", true);
+    qdev_prop_set_bit(DEVICE(root_port), "vga", true);
+    pci_realize_and_unref(root_port, vms->bus, &error_fatal);
+
+    display_bus = pci_bridge_get_sec_bus(PCI_BRIDGE(root_port));
+
+    qxl = pci_new(-1, "qxl-vga");
+    qdev_set_id(DEVICE(qxl), g_strdup("display0"), &error_fatal);
+    qdev_prop_set_uint64(DEVICE(qxl), "vram_size", 64 * MiB);
+    qdev_prop_set_uint32(DEVICE(qxl), "ram_size", 64 * MiB);
+    qdev_prop_set_uint32(DEVICE(qxl), "vgamem_mb", 16);
+    pci_realize_and_unref(qxl, display_bus, &error_fatal);
+}
+
 static void machvirt_init(MachineState *machine)
 {
     VirtMachineState *vms = VIRT_MACHINE(machine);
@@ -2288,25 +2313,8 @@ static void machvirt_init(MachineState *machine)
     create_rtc(vms);
 
     create_pcie(vms);
-    /* 强制添加 QXL VGA 作为默认图形设备 */
-    if (vms->bus) {  /* vms->bus 是 PCI 总线，在 create_pcie 中创建 */
-      PCIDevice *qxl_dev;
-        
-        /* 先创建设备，不实例化 */
-        qxl_dev = pci_new(-1, "qxl-vga");
-        
-        /* 在实例化之前设置属性 */
-        qdev_prop_set_uint64(DEVICE(qxl_dev), "vram_size", 64 * 1024 * 1024);
-        /*
-         * ram_size(BAR0, 即 vga.vram) 必须大于 vgamem + QXLRam 头部，
-         * 否则 init_qxl_rom() 里 num_pages 计算会下溢回绕成 ~64K 页。
-         * 16MB vgamem 时取上游默认值 64MB。
-         */
-        qdev_prop_set_uint32(DEVICE(qxl_dev), "ram_size", 64 * 1024 * 1024);
-        qdev_prop_set_uint32(DEVICE(qxl_dev), "vgamem_mb", 16);
-
-        /* 最后手动实例化设备 */
-        pci_realize_and_unref(qxl_dev, vms->bus, &error_fatal);
+    if (vms->bus) {
+        virt_create_default_display(vms);
     }
 
     if (has_ged && aarch64 && firmware_loaded && virt_is_acpi_enabled(vms)) {
