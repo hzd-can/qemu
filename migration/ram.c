@@ -1256,7 +1256,7 @@ static int ram_save_shared_file_page(RAMState *rs, PageSearchStatus *pss,
                                      ram_addr_t offset)
 {
     RAMBlock *block = pss->block;
-    uint8_t page[TARGET_PAGE_SIZE];
+    g_autofree uint8_t *page = g_malloc(TARGET_PAGE_SIZE);
     int ret = ram_pread_page(block, offset, page);
 
     if (ret < 0) {
@@ -1268,7 +1268,7 @@ static int ram_save_shared_file_page(RAMState *rs, PageSearchStatus *pss,
         return 1;
     }
 
-    /* page is a stack buffer, so the QEMUFile write must copy synchronously. */
+    /* page is a temporary buffer, so QEMUFile must copy it synchronously. */
     return save_normal_page(pss, block, offset, page, false);
 }
 
