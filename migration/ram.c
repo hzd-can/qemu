@@ -1117,9 +1117,9 @@ void ram_release_page(const char *rbname, uint64_t offset)
  * @offset: offset inside the block for the page
  */
 static int save_zero_page(RAMState *rs, PageSearchStatus *pss,
-                          ram_addr_t offset)
+                          ram_addr_t offset, const uint8_t *page)
 {
-    uint8_t *p = pss->block->host + offset;
+    uint8_t *p = page ? (uint8_t *)page : pss->block->host + offset;
     QEMUFile *file = pss->pss_channel;
     int len = 0;
 
@@ -1202,6 +1202,74 @@ static int save_normal_page(PageSearchStatus *pss, RAMBlock *block,
     ram_transferred_add(TARGET_PAGE_SIZE);
     stat64_add(&mig_stats.normal_pages, 1);
     return 1;
+}
+
+static bool ram_block_use_pread(RAMBlock *block)
+{
+#ifdef CONFIG_POSIX
+    return qemu_ram_is_shared(block) &&
+           qemu_ram_is_named_file(block) &&
+           block->fd >= 0 &&
+           block->page_size == TARGET_PAGE_SIZE;
+#else
+    return false;
+#endif
+}
+
+static int ram_pread_page(RAMBlock *block, ram_addr_t offset, uint8_t *buf)
+{
+#ifdef CONFIG_POSIX
+    size_t done = 0;
+    uint64_t pos = block->fd_offset + offset;
+
+    while (done < TARGET_PAGE_SIZE) {
+        ssize_t ret = pread(block->fd, buf + done,
+                            TARGET_PAGE_SIZE - done, (off_t)(pos + done));
+
+        if (ret < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            return -errno;
+        }
+        if (ret == 0) {
+            return -EIO;
+        }
+        done += ret;
+    }
+    return 0;
+#else
+    return -ENOSYS;
+#endif
+}
+
+/*
+ * Reading a shared named-file mapping through mmap can materialize holes in
+ * the backing file (for example, tmpfs /dev/shm pages). Read the page through
+ * the file descriptor instead and keep the built-in mmap path for normal RAM.
+ *
+ * This path deliberately bypasses xbzrle/compress/multifd/RDMA for the block:
+ * those paths consume block->host directly and would reintroduce the mmap read
+ * fault this helper is avoiding.
+ */
+static int ram_save_shared_file_page(RAMState *rs, PageSearchStatus *pss,
+                                     ram_addr_t offset)
+{
+    RAMBlock *block = pss->block;
+    uint8_t page[TARGET_PAGE_SIZE];
+    int ret = ram_pread_page(block, offset, page);
+
+    if (ret < 0) {
+        qemu_file_set_error(pss->pss_channel, ret);
+        return ret;
+    }
+
+    if (save_zero_page(rs, pss, offset, page)) {
+        return 1;
+    }
+
+    /* page is a stack buffer, so the QEMUFile write must copy synchronously. */
+    return save_normal_page(pss, block, offset, page, false);
 }
 
 /**
@@ -2048,6 +2116,10 @@ static int ram_save_target_page_legacy(RAMState *rs, PageSearchStatus *pss)
     ram_addr_t offset = ((ram_addr_t)pss->page) << TARGET_PAGE_BITS;
     int res;
 
+    if (ram_block_use_pread(block)) {
+        return ram_save_shared_file_page(rs, pss, offset);
+    }
+
     if (control_save_page(pss, offset, &res)) {
         return res;
     }
@@ -2056,7 +2128,7 @@ static int ram_save_target_page_legacy(RAMState *rs, PageSearchStatus *pss)
         return 1;
     }
 
-    if (save_zero_page(rs, pss, offset)) {
+    if (save_zero_page(rs, pss, offset, NULL)) {
         return 1;
     }
 
