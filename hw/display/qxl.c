@@ -2659,9 +2659,10 @@ static void qxl_hotplug_class_init(ObjectClass *klass, void *data)
     DeviceClass *dc = DEVICE_CLASS(klass);
     PCIDeviceClass *k = PCI_DEVICE_CLASS(klass);
 
-    qxl_primary_class_init(klass, data);
+    k->realize = qxl_realize_secondary;
     k->class_id = PCI_CLASS_DISPLAY_OTHER;
-    dc->desc = "Spice QXL GPU (runtime hotplug, primary resources)";
+    dc->desc = "Spice QXL GPU (runtime hotplug display)";
+    dc->hotpluggable = true;
 }
 
 static const TypeInfo qxl_hotplug_info = {
