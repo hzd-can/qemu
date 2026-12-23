@@ -121,21 +121,24 @@ static void pc_q35_create_default_display(PCIBus *host_bus)
 {
     PCIDevice *root_port;
     PCIDevice *qxl;
+    PCIBus *display_bus;
 
     root_port = pci_new(-1, "pcie-root-port");
     qdev_set_id(DEVICE(root_port), g_strdup("disp_hotplug"), &error_fatal);
     qdev_prop_set_uint8(DEVICE(root_port), "chassis", 11);
     qdev_prop_set_uint16(DEVICE(root_port), "slot", 11);
     qdev_prop_set_bit(DEVICE(root_port), "hotplug", true);
-    qdev_prop_set_bit(DEVICE(root_port), "vga", false);
+    qdev_prop_set_bit(DEVICE(root_port), "vga", true);
     pci_realize_and_unref(root_port, host_bus, &error_fatal);
+
+    display_bus = pci_bridge_get_sec_bus(PCI_BRIDGE(root_port));
 
     qxl = pci_new(-1, "qxl-vga");
     qdev_set_id(DEVICE(qxl), g_strdup("display0"), &error_fatal);
     qdev_prop_set_uint64(DEVICE(qxl), "vram_size", 64 * MiB);
     qdev_prop_set_uint32(DEVICE(qxl), "ram_size", 64 * MiB);
     qdev_prop_set_uint32(DEVICE(qxl), "vgamem_mb", 16);
-    pci_realize_and_unref(qxl, host_bus, &error_fatal);
+    pci_realize_and_unref(qxl, display_bus, &error_fatal);
 }
 
 /* PC hardware initialisation */
