@@ -2304,14 +2304,12 @@ static void qxl_realize_primary(PCIDevice *dev, Error **errp)
     qxl->display_listener_registered = true;
 }
 
-static void qxl_realize_secondary_common(PCIDevice *dev,
-                                         const char *vram_name,
-                                         Error **errp)
+static void qxl_realize_secondary(PCIDevice *dev, Error **errp)
 {
     PCIQXLDevice *qxl = PCI_QXL(dev);
 
     qxl_init_ramsize(qxl);
-    memory_region_init_ram(&qxl->vga.vram, OBJECT(dev), vram_name,
+    memory_region_init_ram(&qxl->vga.vram, OBJECT(dev), "qxl.vgavram",
                            qxl->vga.vram_size, &error_fatal);
     qxl->vga.vram_ptr = memory_region_get_ram_ptr(&qxl->vga.vram);
     qxl->vga.con = graphic_console_init(DEVICE(dev), 0, &qxl_ops, qxl);
@@ -2321,19 +2319,32 @@ static void qxl_realize_secondary_common(PCIDevice *dev,
     qxl_realize_common(qxl, errp);
 }
 
-static void qxl_realize_secondary(PCIDevice *dev, Error **errp)
-{
-    qxl_realize_secondary_common(dev, "qxl.vgavram", errp);
-}
-
 static void qxl_realize_hotplug(PCIDevice *dev, Error **errp)
 {
+    PCIQXLDevice *qxl = PCI_QXL(dev);
+    VGACommonState *vga = &qxl->vga;
+    Error *local_err = NULL;
+
     /*
-     * Snapshots saved with the runtime-hotplug display must be loadable
-     * into the boot qxl-vga device.  Match the vga.vram RAMBlock name
-     * created by vga_common_init().
+     * A snapshot saved after hotplugging this display may be loaded into
+     * the cold-booted qxl-vga device.  Initialize the common VGA state
+     * (including the vga.vram RAMBlock name and is_vbe_vmstate) to match
+     * the boot display, but do not claim legacy VGA IO ports or require
+     * console 0.
      */
-    qxl_realize_secondary_common(dev, "vga.vram", errp);
+    qxl_init_ramsize(qxl);
+    vga->vbe_size = qxl->vgamem_size;
+    vga->vram_size_mb = qxl->vga.vram_size / MiB;
+    if (!vga_common_init(vga, OBJECT(dev), &local_err)) {
+        error_propagate(errp, local_err);
+        return;
+    }
+
+    vga->con = graphic_console_init(DEVICE(dev), 0, &qxl_ops, qxl);
+    qxl->ssd.dcl.con = vga->con;
+    qxl->id = qemu_console_get_index(vga->con); /* == channel_id */
+
+    qxl_realize_common(qxl, errp);
 }
 
 static int qxl_pre_save(void *opaque)
