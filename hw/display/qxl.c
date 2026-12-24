@@ -2132,7 +2132,8 @@ static QLIST_HEAD(, QxlSlotArena) qxl_slot_arenas =
     QLIST_HEAD_INITIALIZER(qxl_slot_arenas);
 
 static QxlSlotArena *qxl_slot_arena_get(PCIDevice *dev, uint32_t ram_size,
-                                        uint64_t vram_size, Error **errp)
+                                        uint64_t vram_size, bool create,
+                                        Error **errp)
 {
     PCIBus *bus = pci_get_bus(dev);
     QxlSlotArena *arena;
@@ -2150,6 +2151,10 @@ static QxlSlotArena *qxl_slot_arena_get(PCIDevice *dev, uint32_t ram_size,
                          object_get_typename(OBJECT(dev)), bus, dev->devfn);
             return arena;
         }
+    }
+
+    if (!create) {
+        return NULL;
     }
 
     arena = g_new0(QxlSlotArena, 1);
@@ -2394,17 +2399,25 @@ static void qxl_realize_primary(PCIDevice *dev, Error **errp)
 
     qxl_init_ramsize(qxl);
     qxl->bar_arena = qxl_slot_arena_get(dev, qxl->vga.vram_size,
-                                        qxl->vram_size, &local_err);
-    if (!qxl->bar_arena) {
+                                        qxl->vram_size,
+                                        qxl->use_bar_arena, &local_err);
+    if (local_err) {
         error_propagate(errp, local_err);
         return;
     }
     vga->vbe_size = qxl->vgamem_size;
     vga->vram_size_mb = qxl->vga.vram_size / MiB;
-    if (!vga_common_init_with_vram(vga, OBJECT(dev),
-                                   qxl->bar_arena->ram_ptr, &local_err)) {
-        error_propagate(errp, local_err);
-        return;
+    if (qxl->bar_arena) {
+        if (!vga_common_init_with_vram(vga, OBJECT(dev),
+                                       qxl->bar_arena->ram_ptr, &local_err)) {
+            error_propagate(errp, local_err);
+            return;
+        }
+    } else {
+        if (!vga_common_init(vga, OBJECT(dev), &local_err)) {
+            error_propagate(errp, local_err);
+            return;
+        }
     }
     vga_init(vga, OBJECT(dev),
              pci_address_space(dev), pci_address_space_io(dev), false);
@@ -2464,17 +2477,25 @@ static void qxl_realize_hotplug(PCIDevice *dev, Error **errp)
      */
     qxl_init_ramsize(qxl);
     qxl->bar_arena = qxl_slot_arena_get(dev, qxl->vga.vram_size,
-                                        qxl->vram_size, &local_err);
-    if (!qxl->bar_arena) {
+                                        qxl->vram_size,
+                                        qxl->use_bar_arena, &local_err);
+    if (local_err) {
         error_propagate(errp, local_err);
         return;
     }
     vga->vbe_size = qxl->vgamem_size;
     vga->vram_size_mb = qxl->vga.vram_size / MiB;
-    if (!vga_common_init_with_vram(vga, OBJECT(dev),
-                                   qxl->bar_arena->ram_ptr, &local_err)) {
-        error_propagate(errp, local_err);
-        return;
+    if (qxl->bar_arena) {
+        if (!vga_common_init_with_vram(vga, OBJECT(dev),
+                                       qxl->bar_arena->ram_ptr, &local_err)) {
+            error_propagate(errp, local_err);
+            return;
+        }
+    } else {
+        if (!vga_common_init(vga, OBJECT(dev), &local_err)) {
+            error_propagate(errp, local_err);
+            return;
+        }
     }
 
     vga->con = graphic_console_init(DEVICE(dev), 0, &qxl_ops, qxl);
@@ -2699,6 +2720,7 @@ static Property qxl_properties[] = {
         DEFINE_PROP_UINT16("max_outputs", PCIQXLDevice, max_outputs, 0),
         DEFINE_PROP_UINT32("xres", PCIQXLDevice, xres, 0),
         DEFINE_PROP_UINT32("yres", PCIQXLDevice, yres, 0),
+        DEFINE_PROP_BOOL("x-bar-arena", PCIQXLDevice, use_bar_arena, false),
         DEFINE_PROP_BOOL("global-vmstate", PCIQXLDevice, vga.global_vmstate, false),
         DEFINE_PROP_END_OF_LIST(),
 };
