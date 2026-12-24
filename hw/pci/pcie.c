@@ -28,6 +28,7 @@
 #include "hw/pci/pcie_regs.h"
 #include "hw/pci/pcie_port.h"
 #include "qemu/range.h"
+#include "sysemu/runstate.h"
 
 //#define DEBUG_PCIE
 #ifdef DEBUG_PCIE
@@ -592,8 +593,13 @@ void pcie_cap_slot_unplug_request_cb(HotplugHandler *hotplug_dev,
         return;
     }
 
-    if (pcie_sltctl_powered_off(sltctl)) {
-        /* slot is powered off -> unplug without round-trip to the guest */
+    if (runstate_check(RUN_STATE_PRELAUNCH) ||
+        pcie_sltctl_powered_off(sltctl)) {
+        /*
+         * Before the guest starts there is no hotplug driver to complete
+         * the attention-button handshake.  Complete the unplug directly so
+         * no pending deletion survives into loadvm/system_reset.
+         */
         pcie_cap_slot_do_unplug(hotplug_pdev);
         hotplug_event_notify(hotplug_pdev);
         pci_word_test_and_clear_mask(exp_cap + PCI_EXP_SLTSTA,
