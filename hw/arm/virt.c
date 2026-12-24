@@ -2034,6 +2034,7 @@ static void virt_create_default_display(VirtMachineState *vms)
     qdev_prop_set_uint8(DEVICE(root_port), "chassis", 11);
     qdev_prop_set_uint16(DEVICE(root_port), "slot", 11);
     qdev_prop_set_bit(DEVICE(root_port), "hotplug", true);
+    qdev_prop_set_bit(DEVICE(root_port), "x-keep-memory-decode", true);
     qdev_prop_set_bit(DEVICE(root_port), "vga", true);
     pci_realize_and_unref(root_port, vms->bus, &error_fatal);
 
