@@ -898,6 +898,11 @@ static int kvm_arm_handle_dabt_nisv(CPUState *cs, uint64_t esr_iss,
 {
     ARMCPU *cpu = ARM_CPU(cs);
     CPUARMState *env = &cpu->env;
+
+    error_report("ARM_NISV: vcpu=%d esr_iss=0x%" PRIx64
+                 " fault_ipa=0x%" PRIx64,
+                 cs->cpu_index, esr_iss, fault_ipa);
+
     /*
      * Request KVM to inject the external data abort into the guest
      */
