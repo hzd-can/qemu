@@ -74,6 +74,7 @@
 #include "standard-headers/linux/input.h"
 #include "hw/arm/smmuv3.h"
 #include "hw/acpi/acpi.h"
+#include "hw/acpi/pcihp.h"
 #include "target/arm/internals.h"
 #include "hw/mem/pc-dimm.h"
 #include "hw/mem/nvdimm.h"
@@ -157,6 +158,7 @@ static const MemMapEntry base_memmap[] = {
     [VIRT_NVDIMM_ACPI] =        { 0x09090000, NVDIMM_ACPI_IO_LEN},
     [VIRT_PVTIME] =             { 0x090a0000, 0x00010000 },
     [VIRT_SECURE_GPIO] =        { 0x090b0000, 0x00001000 },
+    [VIRT_ACPI_PCIHP] =         { 0x090c0000, ACPI_PCIHP_SIZE },
     [VIRT_MMIO] =               { 0x0a000000, 0x00000200 },
     /* ...repeating for a total of NUM_VIRTIO_TRANSPORTS, each of that size */
     [VIRT_PLATFORM_BUS] =       { 0x0c000000, 0x02000000 },
@@ -644,8 +646,10 @@ static inline DeviceState *create_acpi_ged(VirtMachineState *vms)
 {
     DeviceState *dev;
     MachineState *ms = MACHINE(vms);
+    SysBusDevice *sbdev;
     int irq = vms->irqmap[VIRT_ACPI_GED];
     uint32_t event = ACPI_GED_PWR_DOWN_EVT;
+    bool acpi_pcihp;
 
     if (ms->ram_slots) {
         event |= ACPI_GED_MEM_HOTPLUG_EVT;
@@ -657,11 +661,26 @@ static inline DeviceState *create_acpi_ged(VirtMachineState *vms)
 
     dev = qdev_new(TYPE_ACPI_GED);
     qdev_prop_set_uint32(dev, "ged-event", event);
-    sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
+    object_property_set_link(OBJECT(dev), "bus", OBJECT(vms->bus), &error_abort);
+    sbdev = SYS_BUS_DEVICE(dev);
+    sysbus_realize_and_unref(sbdev, &error_fatal);
 
-    sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, vms->memmap[VIRT_ACPI_GED].base);
-    sysbus_mmio_map(SYS_BUS_DEVICE(dev), 1, vms->memmap[VIRT_PCDIMM_ACPI].base);
-    sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0, qdev_get_gpio_in(vms->gic, irq));
+    sysbus_mmio_map_name(sbdev, TYPE_ACPI_GED, vms->memmap[VIRT_ACPI_GED].base);
+    sysbus_mmio_map_name(sbdev, ACPI_MEMHP_REGION_NAME,
+                         vms->memmap[VIRT_PCDIMM_ACPI].base);
+
+    acpi_pcihp = object_property_get_bool(OBJECT(dev),
+                                          ACPI_PM_PROP_ACPI_PCIHP_BRIDGE, NULL);
+
+    if (acpi_pcihp) {
+        int pcihp_region_index;
+
+        pcihp_region_index = sysbus_mmio_map_name(sbdev, ACPI_PCIHP_REGION_NAME,
+                                                  vms->memmap[VIRT_ACPI_PCIHP].base);
+        assert(pcihp_region_index >= 0);
+    }
+
+    sysbus_connect_irq(sbdev, 0, qdev_get_gpio_in(vms->gic, irq));
 
     return dev;
 }
@@ -2027,21 +2046,26 @@ static void virt_create_default_display(VirtMachineState *vms)
 {
     PCIDevice *root_port;
     PCIDevice *qxl;
+    PCIBus *display_bus;
 
     root_port = pci_new(-1, "pcie-root-port");
     qdev_set_id(DEVICE(root_port), g_strdup("disp_hotplug"), &error_fatal);
     qdev_prop_set_uint8(DEVICE(root_port), "chassis", 11);
     qdev_prop_set_uint16(DEVICE(root_port), "slot", 11);
     qdev_prop_set_bit(DEVICE(root_port), "hotplug", true);
-    qdev_prop_set_bit(DEVICE(root_port), "vga", false);
+    qdev_prop_set_bit(DEVICE(root_port), "x-keep-memory-decode", true);
+    qdev_prop_set_bit(DEVICE(root_port), "vga", true);
     pci_realize_and_unref(root_port, vms->bus, &error_fatal);
+
+    display_bus = pci_bridge_get_sec_bus(PCI_BRIDGE(root_port));
 
     qxl = pci_new(-1, "qxl-vga");
     qdev_set_id(DEVICE(qxl), g_strdup("display0"), &error_fatal);
+    qdev_prop_set_bit(DEVICE(qxl), "x-bar-arena", true);
     qdev_prop_set_uint64(DEVICE(qxl), "vram_size", 64 * MiB);
     qdev_prop_set_uint32(DEVICE(qxl), "ram_size", 64 * MiB);
     qdev_prop_set_uint32(DEVICE(qxl), "vgamem_mb", 16);
-    pci_realize_and_unref(qxl, vms->bus, &error_fatal);
+    pci_realize_and_unref(qxl, display_bus, &error_fatal);
 }
 
 static void machvirt_init(MachineState *machine)
@@ -2310,14 +2334,20 @@ static void machvirt_init(MachineState *machine)
     create_rtc(vms);
 
     create_pcie(vms);
-    if (vms->bus) {
-        virt_create_default_display(vms);
-    }
 
     if (has_ged && aarch64 && firmware_loaded && virt_is_acpi_enabled(vms)) {
         vms->acpi_dev = create_acpi_ged(vms);
     } else {
         create_gpio_devices(vms, VIRT_GPIO, sysmem);
+    }
+
+    /*
+     * The ACPI GED plug handler replaces the root port's native hotplug
+     * handler on its secondary bus.  Create it before the default display
+     * root port so disp_hotplug also uses ACPI hotplug.
+     */
+    if (vms->bus) {
+        virt_create_default_display(vms);
     }
 
     if (vms->secure && !vmc->no_secure_gpio) {

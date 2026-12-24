@@ -2190,7 +2190,8 @@ static inline uint32_t uint_clamp(uint32_t val, uint32_t vmin, uint32_t vmax)
     return val;
 }
 
-bool vga_common_init(VGACommonState *s, Object *obj, Error **errp)
+static bool vga_common_init_internal(VGACommonState *s, Object *obj,
+                                     void *vram_ptr, Error **errp)
 {
     int i, j, v, b;
     Error *local_err = NULL;
@@ -2234,11 +2235,16 @@ bool vga_common_init(VGACommonState *s, Object *obj, Error **errp)
         return false;
     }
 
-    memory_region_init_ram_nomigrate(&s->vram, obj, "vga.vram", s->vram_size,
-                                     &local_err);
-    if (local_err) {
-        error_propagate(errp, local_err);
-        return false;
+    if (vram_ptr) {
+        memory_region_init_ram_ptr(&s->vram, obj, "vga.vram",
+                                   s->vram_size, vram_ptr);
+    } else {
+        memory_region_init_ram_nomigrate(&s->vram, obj, "vga.vram",
+                                         s->vram_size, &local_err);
+        if (local_err) {
+            error_propagate(errp, local_err);
+            return false;
+        }
     }
     vmstate_register_ram(&s->vram, s->global_vmstate ? NULL : DEVICE(obj));
     xen_register_framebuffer(&s->vram);
@@ -2269,6 +2275,18 @@ bool vga_common_init(VGACommonState *s, Object *obj, Error **errp)
     vga_dirty_log_start(s);
 
     return true;
+}
+
+bool vga_common_init(VGACommonState *s, Object *obj, Error **errp)
+{
+    return vga_common_init_internal(s, obj, NULL, errp);
+}
+
+bool vga_common_init_with_vram(VGACommonState *s, Object *obj, void *vram_ptr,
+                               Error **errp)
+{
+    assert(vram_ptr != NULL);
+    return vga_common_init_internal(s, obj, vram_ptr, errp);
 }
 
 void vga_common_uninit(VGACommonState *s)

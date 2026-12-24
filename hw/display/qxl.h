@@ -27,8 +27,12 @@ enum qxl_mode {
 #define QXL_PAGE_BITS 12
 #define QXL_PAGE_SIZE (1 << QXL_PAGE_BITS);
 
+struct QxlSlotArena;
+
 struct PCIQXLDevice {
     PCIDevice          pci;
+    struct QxlSlotArena *bar_arena;
+    bool               use_bar_arena;
     PortioList         vga_port_list;
     SimpleSpiceDisplay ssd;
     int                id;
