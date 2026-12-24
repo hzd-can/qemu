@@ -2329,14 +2329,20 @@ static void machvirt_init(MachineState *machine)
     create_rtc(vms);
 
     create_pcie(vms);
-    if (vms->bus) {
-        virt_create_default_display(vms);
-    }
 
     if (has_ged && aarch64 && firmware_loaded && virt_is_acpi_enabled(vms)) {
         vms->acpi_dev = create_acpi_ged(vms);
     } else {
         create_gpio_devices(vms, VIRT_GPIO, sysmem);
+    }
+
+    /*
+     * The ACPI GED plug handler replaces the root port's native hotplug
+     * handler on its secondary bus.  Create it before the default display
+     * root port so disp_hotplug also uses ACPI hotplug.
+     */
+    if (vms->bus) {
+        virt_create_default_display(vms);
     }
 
     if (vms->secure && !vmc->no_secure_gpio) {
