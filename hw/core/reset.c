@@ -34,10 +34,13 @@ typedef struct QEMUResetEntry {
     QEMUResetHandler *func;
     void *opaque;
     bool skip_on_snapshot_load;
+    bool removed;
 } QEMUResetEntry;
 
 static QTAILQ_HEAD(, QEMUResetEntry) reset_handlers =
     QTAILQ_HEAD_INITIALIZER(reset_handlers);
+static GSList *deferred_reset_free;
+static unsigned int reset_depth;
 
 void qemu_register_reset(QEMUResetHandler *func, void *opaque)
 {
@@ -65,7 +68,12 @@ void qemu_unregister_reset(QEMUResetHandler *func, void *opaque)
     QTAILQ_FOREACH(re, &reset_handlers, entry) {
         if (re->func == func && re->opaque == opaque) {
             QTAILQ_REMOVE(&reset_handlers, re, entry);
-            g_free(re);
+            if (reset_depth) {
+                re->removed = true;
+                deferred_reset_free = g_slist_prepend(deferred_reset_free, re);
+            } else {
+                g_free(re);
+            }
             return;
         }
     }
@@ -73,15 +81,41 @@ void qemu_unregister_reset(QEMUResetHandler *func, void *opaque)
 
 void qemu_devices_reset(ShutdownCause reason)
 {
-    QEMUResetEntry *re, *nre;
+    QEMUResetEntry *re;
+    GPtrArray *reset_snapshot;
+    guint i;
 
-    /* reset all devices */
-    QTAILQ_FOREACH_SAFE(re, &reset_handlers, entry, nre) {
+    /*
+     * Take a snapshot before invoking handlers.  A handler may unregister
+     * another reset handler during reset; keep entries referenced by the
+     * snapshot allocated until the reset pass is complete and skip entries
+     * that were removed in the meantime.
+     */
+    reset_snapshot = g_ptr_array_new();
+    QTAILQ_FOREACH(re, &reset_handlers, entry) {
         if (reason == SHUTDOWN_CAUSE_SNAPSHOT_LOAD &&
             re->skip_on_snapshot_load) {
             continue;
         }
-        re->func(re->opaque);
+        g_ptr_array_add(reset_snapshot, re);
     }
+
+    reset_depth++;
+    for (i = 0; i < reset_snapshot->len; i++) {
+        re = g_ptr_array_index(reset_snapshot, i);
+        if (!re->removed) {
+            re->func(re->opaque);
+        }
+    }
+    reset_depth--;
+
+    if (!reset_depth) {
+        while (deferred_reset_free) {
+            g_free(deferred_reset_free->data);
+            deferred_reset_free = g_slist_delete_link(deferred_reset_free,
+                                                       deferred_reset_free);
+        }
+    }
+    g_ptr_array_free(reset_snapshot, TRUE);
 }
 
