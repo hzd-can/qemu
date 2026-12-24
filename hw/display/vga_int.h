@@ -158,6 +158,8 @@ static inline int c6_to_8(int v)
 }
 
 bool vga_common_init(VGACommonState *s, Object *obj, Error **errp);
+bool vga_common_init_with_vram(VGACommonState *s, Object *obj, void *vram_ptr,
+                               Error **errp);
 void vga_common_uninit(VGACommonState *s);
 void vga_common_finalize(VGACommonState *s);
 void vga_init(VGACommonState *s, Object *obj, MemoryRegion *address_space,
