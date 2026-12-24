@@ -494,7 +494,7 @@ static void acpi_ged_initfn(Object *obj)
     sysbus_init_mmio(sbd, &ged_st->regs);
 }
 
-static void ged_reset_hold(Object *obj, ResetType type)
+static void ged_reset_hold(Object *obj)
 {
     AcpiGedState *s = ACPI_GED(obj);
 

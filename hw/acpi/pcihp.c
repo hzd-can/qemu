@@ -40,7 +40,7 @@
 #include "migration/vmstate.h"
 #include "qapi/error.h"
 #include "qom/qom-qobject.h"
-#include "qobject/qnum.h"
+#include "qapi/qmp/qnum.h"
 #include "trace.h"
 
 #define PCI_UP_BASE 0x0000
