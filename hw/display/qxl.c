@@ -2205,8 +2205,8 @@ static void qxl_slot_arena_map_shadows(QxlSlotArena *arena, PCIQXLDevice *qxl)
                 memory_region_init_ram_ptr(&arena->shadows[i], NULL, name,
                                            r->size, arena->vram_ptr);
             } else {
-                memory_region_init_ram(&arena->shadows[i], NULL, name,
-                                       r->size, &error_abort);
+                memory_region_init_ram_nomigrate(&arena->shadows[i], NULL,
+                                                 name, r->size, &error_abort);
             }
             g_free(name);
             arena->shadow_as[i] = r->address_space;
