@@ -2061,6 +2061,7 @@ static void virt_create_default_display(VirtMachineState *vms)
 
     qxl = pci_new(-1, "qxl-vga");
     qdev_set_id(DEVICE(qxl), g_strdup("display0"), &error_fatal);
+    qdev_prop_set_bit(DEVICE(qxl), "x-bar-arena", true);
     qdev_prop_set_uint64(DEVICE(qxl), "vram_size", 64 * MiB);
     qdev_prop_set_uint32(DEVICE(qxl), "ram_size", 64 * MiB);
     qdev_prop_set_uint32(DEVICE(qxl), "vgamem_mb", 16);

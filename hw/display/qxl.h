@@ -32,6 +32,7 @@ struct QxlSlotArena;
 struct PCIQXLDevice {
     PCIDevice          pci;
     struct QxlSlotArena *bar_arena;
+    bool               use_bar_arena;
     PortioList         vga_port_list;
     SimpleSpiceDisplay ssd;
     int                id;
