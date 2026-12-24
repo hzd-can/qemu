@@ -2114,6 +2114,123 @@ static void qxl_init_ramsize(PCIQXLDevice *qxl)
     qxl->vram_size = pow2ceil(qxl->vram_size);
 }
 
+typedef struct QxlSlotArena {
+    PCIBus *bus;
+    uint8_t devfn;
+    uint32_t ram_size;
+    uint64_t vram_size;
+    void *ram_ptr;
+    void *vram_ptr;
+    MemoryRegion shadows[PCI_NUM_REGIONS];
+    MemoryRegion *shadow_as[PCI_NUM_REGIONS];
+    pcibus_t shadow_addr[PCI_NUM_REGIONS];
+    uint64_t shadow_size[PCI_NUM_REGIONS];
+    QLIST_ENTRY(QxlSlotArena) next;
+} QxlSlotArena;
+
+static QLIST_HEAD(, QxlSlotArena) qxl_slot_arenas =
+    QLIST_HEAD_INITIALIZER(qxl_slot_arenas);
+
+static QxlSlotArena *qxl_slot_arena_get(PCIDevice *dev, uint32_t ram_size,
+                                        uint64_t vram_size, Error **errp)
+{
+    PCIBus *bus = pci_get_bus(dev);
+    QxlSlotArena *arena;
+
+    QLIST_FOREACH(arena, &qxl_slot_arenas, next) {
+        if (arena->bus == bus && arena->devfn == dev->devfn) {
+            if (arena->ram_size != ram_size ||
+                arena->vram_size != vram_size) {
+                error_setg(errp,
+                           "QXL slot arena size mismatch at %s devfn 0x%x",
+                           object_get_typename(OBJECT(dev)), dev->devfn);
+                return NULL;
+            }
+            error_report("QXL_ARENA_REUSE: %s bus=%p devfn=0x%x",
+                         object_get_typename(OBJECT(dev)), bus, dev->devfn);
+            return arena;
+        }
+    }
+
+    arena = g_new0(QxlSlotArena, 1);
+    arena->bus = bus;
+    arena->devfn = dev->devfn;
+    arena->ram_size = ram_size;
+    arena->vram_size = vram_size;
+    arena->ram_ptr = qemu_anon_ram_alloc(ram_size, NULL, false, false);
+    arena->vram_ptr = qemu_anon_ram_alloc(vram_size, NULL, false, false);
+    if (!arena->ram_ptr || !arena->vram_ptr) {
+        if (arena->ram_ptr) {
+            qemu_anon_ram_free(arena->ram_ptr, ram_size);
+        }
+        if (arena->vram_ptr) {
+            qemu_anon_ram_free(arena->vram_ptr, vram_size);
+        }
+        g_free(arena);
+        error_setg(errp, "Unable to allocate QXL BAR arena");
+        return NULL;
+    }
+    QLIST_INSERT_HEAD(&qxl_slot_arenas, arena, next);
+    error_report("QXL_ARENA_CREATE: %s bus=%p devfn=0x%x ram=0x%x vram=0x%"
+                 PRIx64,
+                 object_get_typename(OBJECT(dev)), bus, dev->devfn,
+                 ram_size, vram_size);
+    return arena;
+}
+
+static void qxl_slot_arena_map_shadows(QxlSlotArena *arena, PCIQXLDevice *qxl)
+{
+    int i;
+
+    if (!arena) {
+        return;
+    }
+
+    for (i = 0; i < PCI_NUM_REGIONS; i++) {
+        PCIIORegion *r = &qxl->pci.io_regions[i];
+        char *name;
+
+        if (!r->size || r->addr == PCI_BAR_UNMAPPED) {
+            continue;
+        }
+
+        if (!arena->shadow_size[i]) {
+            name = g_strdup_printf("qxl-arena-shadow-%d-0x%" PRIx64,
+                                   i, (uint64_t)r->addr);
+            if (i == QXL_RAM_RANGE_INDEX) {
+                memory_region_init_ram_ptr(&arena->shadows[i], NULL, name,
+                                           r->size, arena->ram_ptr);
+            } else if (i == QXL_VRAM_RANGE_INDEX ||
+                       i == QXL_VRAM64_RANGE_INDEX) {
+                memory_region_init_ram_ptr(&arena->shadows[i], NULL, name,
+                                           r->size, arena->vram_ptr);
+            } else {
+                memory_region_init_ram(&arena->shadows[i], NULL, name,
+                                       r->size, &error_abort);
+            }
+            g_free(name);
+            arena->shadow_as[i] = r->address_space;
+            arena->shadow_addr[i] = r->addr;
+            arena->shadow_size[i] = r->size;
+            error_report("QXL_ARENA_SHADOW: bar%d addr=0x%" PRIx64
+                         " size=0x%" PRIx64,
+                         i, (uint64_t)r->addr, (uint64_t)r->size);
+        } else if (arena->shadow_as[i] != r->address_space ||
+                   arena->shadow_size[i] != r->size) {
+            error_report("QXL_ARENA_SHADOW: bar%d geometry changed", i);
+            continue;
+        }
+
+        if (!memory_region_is_mapped(&arena->shadows[i])) {
+            memory_region_add_subregion_overlap(r->address_space, r->addr,
+                                                &arena->shadows[i], 0);
+        } else if (arena->shadow_addr[i] != r->addr) {
+            error_report("QXL_ARENA_SHADOW: bar%d moved, shadow stays at 0x%"
+                         PRIx64, i, (uint64_t)arena->shadow_addr[i]);
+        }
+    }
+}
+
 static void qxl_realize_common(PCIQXLDevice *qxl, Error **errp)
 {
     uint8_t* config = qxl->pci.config;
@@ -2166,8 +2283,15 @@ static void qxl_realize_common(PCIQXLDevice *qxl, Error **errp)
     init_qxl_ram(qxl);
 
     qxl->guest_surfaces.cmds = g_new0(QXLPHYSICAL, qxl->ssd.num_surfaces);
-    memory_region_init_ram(&qxl->vram_bar, OBJECT(qxl), "qxl.vram",
-                           qxl->vram_size, &error_fatal);
+    if (qxl->bar_arena) {
+        memory_region_init_ram_ptr(&qxl->vram_bar, OBJECT(qxl), "qxl.vram",
+                                   qxl->vram_size,
+                                   qxl->bar_arena->vram_ptr);
+        vmstate_register_ram(&qxl->vram_bar, DEVICE(qxl));
+    } else {
+        memory_region_init_ram(&qxl->vram_bar, OBJECT(qxl), "qxl.vram",
+                               qxl->vram_size, &error_fatal);
+    }
     memory_region_init_alias(&qxl->vram32_bar, OBJECT(qxl), "qxl.vram32",
                              &qxl->vram_bar, 0, qxl->vram32_size);
 
@@ -2269,10 +2393,16 @@ static void qxl_realize_primary(PCIDevice *dev, Error **errp)
     Error *local_err = NULL;
 
     qxl_init_ramsize(qxl);
+    qxl->bar_arena = qxl_slot_arena_get(dev, qxl->vga.vram_size,
+                                        qxl->vram_size, &local_err);
+    if (!qxl->bar_arena) {
+        error_propagate(errp, local_err);
+        return;
+    }
     vga->vbe_size = qxl->vgamem_size;
     vga->vram_size_mb = qxl->vga.vram_size / MiB;
-    vga_common_init(vga, OBJECT(dev), &local_err);
-    if (local_err) {
+    if (!vga_common_init_with_vram(vga, OBJECT(dev),
+                                   qxl->bar_arena->ram_ptr, &local_err)) {
         error_propagate(errp, local_err);
         return;
     }
@@ -2333,9 +2463,16 @@ static void qxl_realize_hotplug(PCIDevice *dev, Error **errp)
      * console 0.
      */
     qxl_init_ramsize(qxl);
+    qxl->bar_arena = qxl_slot_arena_get(dev, qxl->vga.vram_size,
+                                        qxl->vram_size, &local_err);
+    if (!qxl->bar_arena) {
+        error_propagate(errp, local_err);
+        return;
+    }
     vga->vbe_size = qxl->vgamem_size;
     vga->vram_size_mb = qxl->vga.vram_size / MiB;
-    if (!vga_common_init(vga, OBJECT(dev), &local_err)) {
+    if (!vga_common_init_with_vram(vga, OBJECT(dev),
+                                   qxl->bar_arena->ram_ptr, &local_err)) {
         error_propagate(errp, local_err);
         return;
     }
@@ -2569,6 +2706,8 @@ static Property qxl_properties[] = {
 static void qxl_exit(PCIDevice *dev)
 {
     PCIQXLDevice *qxl = PCI_QXL(dev);
+
+    qxl_slot_arena_map_shadows(qxl->bar_arena, qxl);
 
     if (qxl->display_listener_registered) {
         unregister_displaychangelistener(&qxl->ssd.dcl);
