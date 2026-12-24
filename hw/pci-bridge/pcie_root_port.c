@@ -30,9 +30,25 @@ static void rp_aer_vector_update(PCIDevice *d)
 static void rp_write_config(PCIDevice *d, uint32_t address,
                             uint32_t val, int len)
 {
+    PCIESlot *s = PCIE_SLOT(d);
+    uint16_t old_cmd = pci_get_word(d->config + PCI_COMMAND);
     uint32_t root_cmd =
         pci_get_long(d->config + d->exp.aer_cap + PCI_ERR_ROOT_COMMAND);
     uint16_t slt_ctl, slt_sta;
+
+    /*
+     * Windows can briefly clear MEMORY decoding on the root port while the
+     * boot framebuffer is still being accessed through a downstream BAR.
+     * On ARM KVM that turns the access into ARM_NISV and an external abort.
+     * Keep MEMORY decoding enabled once it has been enabled by the guest.
+     */
+    if (s->keep_memory_decode && (old_cmd & PCI_COMMAND_MEMORY) &&
+        address <= PCI_COMMAND && address + len > PCI_COMMAND) {
+        unsigned int shift = (PCI_COMMAND - address) * 8;
+        if (!((val >> shift) & PCI_COMMAND_MEMORY)) {
+            val |= PCI_COMMAND_MEMORY << shift;
+        }
+    }
 
     pcie_cap_slot_get(d, &slt_ctl, &slt_sta);
 
@@ -159,6 +175,7 @@ static Property rp_props[] = {
     DEFINE_PROP_BIT(COMPAT_PROP_PCP, PCIDevice, cap_present,
                     QEMU_PCIE_SLTCAP_PCP_BITNR, true),
     DEFINE_PROP_BOOL("disable-acs", PCIESlot, disable_acs, false),
+    DEFINE_PROP_BOOL("x-keep-memory-decode", PCIESlot, keep_memory_decode, false),
     DEFINE_PROP_BOOL("vga", PCIESlot, vga_enable, false),
     DEFINE_PROP_END_OF_LIST()
 };

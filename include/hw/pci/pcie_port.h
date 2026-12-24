@@ -62,6 +62,9 @@ struct PCIESlot {
     /* Disable ACS (really for a pcie_root_port) */
     bool        disable_acs;
 
+    /* Do not let the guest disable downstream memory decoding once enabled */
+    bool        keep_memory_decode;
+
     /* Forward legacy VGA I/O and memory regions through this slot */
     bool        vga_enable;
 
